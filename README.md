@@ -33,6 +33,14 @@ The required packages are
 You can also set up the environment by creating a Conda env: `conda env create -f formlm.yaml`. You may need to
 edit [formlm.yaml](formlm.yaml) according to your system, e.g., use a specific CUDA version.
 
+### Safe Model and Checkpoint Loading
+
+To mitigate untrusted deserialization risks (CWE-502), all training runners enforce safe loading by default:
+
+- Model, configuration, and tokenizer sources are validated (remote URLs, symlink escapes, and `auto_map` remote code definitions are rejected, and `trust_remote_code=False` is enforced).
+- Pretrained weights and checkpoints require `safetensors` by default (install `safetensors` if not already present).
+- To load a trusted legacy pickle-based PyTorch model or resume from a trusted local checkpoint containing `.bin`/`.pt`/`.pth` files, explicitly pass `--allow_unsafe_pickle_loading` (all local pickle files are still statically validated before loading). Use `--model_revision` to pin a specific Hugging Face Hub commit or tag.
+
 ## Data
 
 We construct OOF (Open Online Forms) dataset by parsing the crawled HTML pages into JSON format according to the

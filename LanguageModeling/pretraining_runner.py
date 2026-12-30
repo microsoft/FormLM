@@ -19,13 +19,19 @@ from transformers import (
     Seq2SeqTrainingArguments,
     set_seed, )
 from transformers.file_utils import is_offline_mode
-from transformers.trainer_utils import get_last_checkpoint
 
 from LanguageModeling.data_collator import (
     DataCollatorForFormLMContinualPretrain,
 )
 from models import FormLMConfig, FormLMForConditionalGeneration, FormLMTokenizer, FormLinearize
 from utils.helper import load_json
+from utils.safe_loading import (
+    find_last_checkpoint_safely,
+    load_config_safely,
+    load_model_safely,
+    load_tokenizer_safely,
+    resolve_safe_resume_checkpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +74,17 @@ class ModelArguments:
         metadata={
             "help": "Whether to automatically resize the position embeddings if `max_source_length` exceeds "
                     "the model's position embeddings."
+        },
+    )
+    model_revision: str = field(
+        default="main",
+        metadata={"help": "The specific model version to use (can be a branch name, tag name or commit id)."},
+    )
+    allow_unsafe_pickle_loading: bool = field(
+        default=False,
+        metadata={
+            "help": "Allow loading pickle-based PyTorch weight or checkpoint files (.bin/.pt/.pth) after static "
+                    "pickle validation. Disabled by default; prefer safetensors checkpoints."
         },
     )
 
@@ -205,7 +222,10 @@ def main():
     # Detecting last checkpoint.
     last_checkpoint = None
     if os.path.isdir(training_args.output_dir) and training_args.do_train and not training_args.overwrite_output_dir:
-        last_checkpoint = get_last_checkpoint(training_args.output_dir)
+        last_checkpoint = find_last_checkpoint_safely(
+            training_args.output_dir,
+            allow_unsafe_pickle=model_args.allow_unsafe_pickle_loading,
+        )
         if last_checkpoint is None and len(os.listdir(training_args.output_dir)) > 0:
             raise ValueError(
                 f"Output directory ({training_args.output_dir}) already exists and is not empty. "
@@ -256,21 +276,28 @@ def main():
         raw_datasets["test"] = Dataset.from_dict(test_dataset)
 
     # Load pretrained model and tokenizer
-    config = FormLMConfig.from_pretrained(
+    config = load_config_safely(
+        FormLMConfig,
         model_args.config_name if model_args.config_name else model_args.model_name_or_path,
         add_distance_decay=True,
         add_structural_bias=True,
         cache_dir=model_args.cache_dir,
+        revision=model_args.model_revision,
     )
-    tokenizer = FormLMTokenizer.from_pretrained(
+    tokenizer = load_tokenizer_safely(
+        FormLMTokenizer,
         model_args.tokenizer_name if model_args.tokenizer_name else model_args.model_name_or_path,
         cache_dir=model_args.cache_dir,
+        revision=model_args.model_revision,
         use_fast=model_args.use_fast_tokenizer,
     )
-    model = FormLMForConditionalGeneration.from_pretrained(
+    model = load_model_safely(
+        FormLMForConditionalGeneration,
         model_args.model_name_or_path,
         config=config,
         cache_dir=model_args.cache_dir,
+        revision=model_args.model_revision,
+        allow_unsafe_pickle=model_args.allow_unsafe_pickle_loading,
     )
     model.resize_token_embeddings(len(tokenizer))
 
@@ -377,11 +404,12 @@ def main():
 
     # Training
     if training_args.do_train:
-        checkpoint = None
-        if training_args.resume_from_checkpoint is not None:
-            checkpoint = training_args.resume_from_checkpoint
-        elif last_checkpoint is not None:
-            checkpoint = last_checkpoint
+        checkpoint = resolve_safe_resume_checkpoint(
+            output_dir=training_args.output_dir,
+            resume_from_checkpoint=training_args.resume_from_checkpoint,
+            last_checkpoint=last_checkpoint,
+            allow_unsafe_pickle=model_args.allow_unsafe_pickle_loading,
+        )
         train_result = trainer.train(resume_from_checkpoint=checkpoint)
         trainer.save_model()  # Saves the tokenizer too for easy upload
 
